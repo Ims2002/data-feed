@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Resolución de candidatura",
+  "description": "Respuesta de una empresa o plataforma a una candidatura (descarte, entrevista, oferta...), sacada del resumen semanal 'Resoluciones candidaturas'. Registro inmutable; se vincula a la oferta original con oferta_id.",
+  "type": "object",
+  "required": ["id", "fecha_email", "empresa", "resultado", "fuente", "canal", "email_id", "fecha_ingesta"],
+  "properties": {
+    "id":              { "type": "string",  "description": "Calculado por ingest.py: 'gmail:<email_id>'" },
+    "oferta_id":       { "type": ["string", "null"], "description": "id de la oferta en ofertas/ ('linkedin:<job_id>'...) o null si no se pudo vincular" },
+    "match":           { "type": ["string", "null"], "description": "Cómo se vinculó: 'job_id' (exacto), 'empresa_puesto', 'empresa' (única oferta de esa empresa) o null" },
+    "candidatos":      { "type": "array", "items": { "type": "string" }, "description": "ids de ofertas que encajaban (para revisar a mano si oferta_id es null o hay republicaciones)" },
+    "job_id":          { "type": ["string", "null"], "description": "Id de LinkedIn sacado del primer enlace jobs/view del mail de LinkedIn" },
+    "fuente":          { "type": "string",  "description": "linkedin, bizneo, talentclue, email directo... en minúsculas" },
+    "canal":           { "type": "string",  "description": "Tal cual viene en el resumen: 'LinkedIn', 'Bizneo', 'Email directo'..." },
+    "fecha_email":     { "type": "string",  "description": "YYYY-MM-DD en que llegó el mail de la resolución. Decide el fichero mensual." },
+    "empresa":         { "type": "string" },
+    "puesto":          { "type": ["string", "null"] },
+    "resultado":       { "type": "string",  "description": "descartado | avanza | entrevista | prueba_tecnica | oferta | proceso_cerrado | feedback | otro (lo comprueba ingest.py)" },
+    "resumen":         { "type": ["string", "null"] },
+    "requiere_accion": { "type": "boolean" },
+    "remitente":       { "type": ["string", "null"] },
+    "asunto":          { "type": ["string", "null"] },
+    "email_id":        { "type": "string",  "description": "Id del mensaje de Gmail de la resolución" },
+    "thread_id":       { "type": ["string", "null"] },
+    "gmail_url":       { "type": ["string", "null"] },
+    "fecha_ingesta":   { "type": "string",  "description": "ISO 8601 con zona horaria, la pone ingest.py" }
+  },
+  "additionalProperties": false
+}

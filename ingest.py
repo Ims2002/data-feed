@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Ingesta de ofertas y noticias en ficheros JSONL mensuales.
+"""Ingesta de ofertas, noticias y resoluciones de candidaturas en ficheros JSONL mensuales.
 
 Uso:
-  python ingest.py ofertas  inbox/ofertas.json     # lista JSON de ofertas extraídas del mail
-  python ingest.py noticias inbox/noticias.json    # lista JSON de noticias extraídas del mail
+  python ingest.py ofertas      inbox/ofertas.json       # ofertas extraídas del mail diario
+  python ingest.py noticias     inbox/noticias.json      # noticias extraídas del mail diario
+  python ingest.py resoluciones inbox/resoluciones.json  # bloque JSON del mail semanal de resoluciones
   python ingest.py estado linkedin:4484715007 aplicada --nota "CV v3"
 
 El script hace la parte determinista: limpia URLs, calcula ids, valida contra
 schemas/, descarta duplicados (contra todo el histórico y dentro del lote) y
 añade al fichero <tipo>/<YYYY-MM>.jsonl según fecha_email.
+Las resoluciones se vinculan a su oferta original (campo oferta_id): por job_id
+de LinkedIn si lo traen y, si no, por empresa + puesto contra ofertas/.
 Solo usa la librería estándar.
 """
 from __future__ import annotations
@@ -18,6 +21,7 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
@@ -139,8 +143,105 @@ def normalize_noticia(raw: dict, ts: str) -> dict:
     return rec
 
 
-NORMALIZERS = {"ofertas": normalize_oferta, "noticias": normalize_noticia}
-SCHEMAS = {"ofertas": "oferta.schema.json", "noticias": "noticia.schema.json"}
+# ---------- resoluciones y vinculación con ofertas ----------
+
+RESULTADOS = {"descartado", "avanza", "entrevista", "prueba_tecnica", "oferta", "proceso_cerrado", "feedback", "otro"}
+CAMPOS_RESOLUCION = ("fecha_email", "empresa", "puesto", "resultado", "fuente", "canal", "job_id", "remitente",
+                     "asunto", "resumen", "requiere_accion", "email_id", "thread_id", "gmail_url")
+SUFIJOS_LEGALES = {"sl", "slu", "sa", "sau", "sll", "s", "l", "a", "u", "gmbh", "inc", "ltd", "llc", "sas", "bv", "plc"}
+_OFERTAS: list[dict] | None = None
+
+
+def _ascii_tokens(text: str | None) -> list[str]:
+    text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    text = re.sub(r"\(\s*(?:[a-z]{1,2}\s*/\s*)+[a-z]{1,2}\s*\)", " ", text)  # solo marcas de género: (m/f/d), (H/M/X)
+    return re.sub(r"[^a-z0-9]+", " ", text).split()
+
+
+def norm_empresa(text: str | None) -> str:
+    toks = _ascii_tokens((text or "").split(" | ")[0])  # 'Claire Joster | People first'
+    while len(toks) > 1 and toks[-1] in SUFIJOS_LEGALES:
+        toks.pop()
+    return " ".join(toks)
+
+
+def norm_puesto(text: str | None) -> str:
+    return " ".join(_ascii_tokens(text))
+
+
+def misma_empresa(a: str, b: str) -> bool:
+    """'safeguard global' ~ 'safeguard global staff leasing spain', 'accenture' ~ 'accenture espana'."""
+    return bool(a and b) and (a == b or a.startswith(b + " ") or b.startswith(a + " "))
+
+
+def puesto_contenido(a: str, b: str) -> bool:
+    corto, largo = sorted((a.split(), b.split()), key=len)
+    return len(corto) >= 2 and " ".join(corto) in " ".join(largo)
+
+
+def ofertas_index() -> list[dict]:
+    global _OFERTAS
+    if _OFERTAS is None:
+        _OFERTAS = []
+        for f in sorted((ROOT / "ofertas").glob("*.jsonl")):
+            for line in f.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    o = json.loads(line)
+                    _OFERTAS.append({"id": o["id"], "fecha_email": o["fecha_email"],
+                                     "empresa": norm_empresa(o["empresa"]), "puesto": norm_puesto(o["puesto"])})
+    return _OFERTAS
+
+
+def _mas_reciente(ofertas: list[dict], fecha: str) -> dict:
+    """La oferta más reciente recibida antes (o el mismo día) de la resolución; si no hay, la más reciente."""
+    previas = [o for o in ofertas if o["fecha_email"] <= fecha] or ofertas
+    return max(previas, key=lambda o: o["fecha_email"])
+
+
+def vincular(rec: dict) -> tuple[str | None, str | None, list[str]]:
+    """Devuelve (oferta_id, match, candidatos). match: job_id | empresa_puesto | empresa | None."""
+    ofertas = ofertas_index()
+    if rec.get("job_id"):
+        oid = f"linkedin:{rec['job_id']}"
+        if any(o["id"] == oid for o in ofertas):
+            return oid, "job_id", [oid]
+    empresa = norm_empresa(rec.get("empresa"))
+    de_empresa = [o for o in ofertas if misma_empresa(o["empresa"], empresa)]
+    if not de_empresa:
+        return None, None, []
+    puesto = norm_puesto(rec.get("puesto"))
+    if puesto:
+        for criterio in (lambda o: o["puesto"] == puesto, lambda o: puesto_contenido(o["puesto"], puesto)):
+            hits = [o for o in de_empresa if criterio(o)]
+            if hits and len({o["puesto"] for o in hits}) == 1:  # un único puesto (puede estar republicado)
+                return _mas_reciente(hits, rec["fecha_email"])["id"], "empresa_puesto", [o["id"] for o in hits]
+            if hits:  # varios puestos distintos encajan: no se elige
+                return None, None, [o["id"] for o in hits][:10]
+    if len(de_empresa) == 1:
+        return de_empresa[0]["id"], "empresa", [de_empresa[0]["id"]]
+    return None, None, [o["id"] for o in de_empresa][:10]
+
+
+def normalize_resolucion(raw: dict, ts: str) -> dict:
+    raw = dict(raw)
+    if "fecha_email" not in raw and "fecha" in raw:
+        raw["fecha_email"] = raw["fecha"]
+    rec = {k: (raw[k].strip() if isinstance(raw.get(k), str) else raw.get(k)) for k in CAMPOS_RESOLUCION}
+    rec["email_id"] = rec["email_id"] or raw["email_id"]  # KeyError → inválida
+    if rec["resultado"] not in RESULTADOS:
+        raise ValueError(f"resultado '{rec['resultado']}' no es uno de {sorted(RESULTADOS)}")
+    rec["job_id"] = str(rec["job_id"]).strip() if rec.get("job_id") not in (None, "") else None
+    rec["fuente"] = (rec.get("fuente") or ("linkedin" if rec["job_id"] else (rec.get("canal") or "desconocida"))).lower()
+    rec["puesto"] = rec.get("puesto") or None
+    rec["requiere_accion"] = bool(rec.get("requiere_accion"))
+    rec["id"] = f"gmail:{rec['email_id']}"
+    rec["oferta_id"], rec["match"], rec["candidatos"] = vincular(rec)
+    rec["fecha_ingesta"] = ts
+    return rec
+
+
+NORMALIZERS = {"ofertas": normalize_oferta, "noticias": normalize_noticia, "resoluciones": normalize_resolucion}
+SCHEMAS = {"ofertas": "oferta.schema.json", "noticias": "noticia.schema.json", "resoluciones": "resolucion.schema.json"}
 
 
 # ---------- comandos ----------
@@ -163,9 +264,12 @@ def cmd_ingest(tipo: str, input_path: Path) -> int:
         except (KeyError, AttributeError) as e:
             invalidos.append(f"#{i}: falta {e}")
             continue
+        except ValueError as e:
+            invalidos.append(f"#{i}: {e}")
+            continue
         errs = validate(rec, schema)
         if errs:
-            invalidos.append(f"#{i} ({rec.get('url', '?')}): " + "; ".join(errs))
+            invalidos.append(f"#{i} ({rec.get('url') or rec.get('id', '?')}): " + "; ".join(errs))
             continue
         if rec["id"] in seen:
             duplicados += 1
@@ -180,6 +284,15 @@ def cmd_ingest(tipo: str, input_path: Path) -> int:
 
     total = sum(len(v) for v in nuevos.values())
     print(f"{tipo}: {total} nuevas, {duplicados} duplicadas, {len(invalidos)} inválidas")
+    if tipo == "resoluciones" and total:
+        recs = [r for v in nuevos.values() for r in v]
+        por_match = {m: sum(1 for r in recs if r["match"] == m) for m in ("job_id", "empresa_puesto", "empresa")}
+        sin = [r for r in recs if not r["oferta_id"]]
+        print("  vinculadas: " + ", ".join(f"{n} por {m}" for m, n in por_match.items() if n)
+              + f"; sin vincular: {len(sin)}")
+        for r in sin:
+            extra = f" (candidatas: {', '.join(r['candidatos'])})" if r["candidatos"] else ""
+            print(f"  SIN VINCULAR {r['empresa']} — {r['puesto'] or 'puesto no indicado'}{extra}")
     for msg in invalidos:
         print(f"  INVÁLIDA {msg}", file=sys.stderr)
     return 1 if invalidos else 0
