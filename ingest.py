@@ -175,8 +175,10 @@ def misma_empresa(a: str, b: str) -> bool:
 
 
 def puesto_contenido(a: str, b: str) -> bool:
+    """Un título dentro del otro (p. ej. con un código de referencia delante), pero sin que un
+    'Data Engineer' genérico case con 'Data Engineer - Data Modeling (Snowflake, dbt)'."""
     corto, largo = sorted((a.split(), b.split()), key=len)
-    return len(corto) >= 2 and " ".join(corto) in " ".join(largo)
+    return len(corto) >= 2 and len(corto) >= 0.6 * len(largo) and f" {' '.join(corto)} " in f" {' '.join(largo)} "
 
 
 def ofertas_index() -> list[dict]:
@@ -217,7 +219,7 @@ def vincular(rec: dict) -> tuple[str | None, str | None, list[str]]:
                 return _mas_reciente(hits, rec["fecha_email"])["id"], "empresa_puesto", [o["id"] for o in hits]
             if hits:  # varios puestos distintos encajan: no se elige
                 return None, None, [o["id"] for o in hits][:10]
-    if len(de_empresa) == 1:
+    if not puesto and len(de_empresa) == 1:  # solo si el correo no dice el puesto
         return de_empresa[0]["id"], "empresa", [de_empresa[0]["id"]]
     return None, None, [o["id"] for o in de_empresa][:10]
 
@@ -234,6 +236,10 @@ def normalize_resolucion(raw: dict, ts: str) -> dict:
     rec["fuente"] = (rec.get("fuente") or ("linkedin" if rec["job_id"] else (rec.get("canal") or "desconocida"))).lower()
     rec["puesto"] = rec.get("puesto") or None
     rec["requiere_accion"] = bool(rec.get("requiere_accion"))
+    if rec.get("gmail_url"):  # el texto plano de Gmail envuelve los enlaces en google.com/url?q=...
+        parts = urlsplit(rec["gmail_url"])
+        if parts.netloc.endswith("google.com") and parts.path == "/url":
+            rec["gmail_url"] = dict(parse_qsl(parts.query)).get("q", rec["gmail_url"])
     rec["id"] = f"gmail:{rec['email_id']}"
     rec["oferta_id"], rec["match"], rec["candidatos"] = vincular(rec)
     rec["fecha_ingesta"] = ts

@@ -30,7 +30,7 @@ Cada viernes llega el mail «Resoluciones candidaturas — DD/MM/AAAA» con un b
 |------------------|----------------------|
 | `job_id`         | Exacto: el mail de LinkedIn trae el id de la oferta (`linkedin:<job_id>`). |
 | `empresa_puesto` | Misma empresa y mismo puesto (normalizados: sin tildes, sin «S.L.», sin «(m/f/d)»…). Si la oferta se republicó, se elige la más reciente anterior a la resolución y el resto queda en `candidatos`. |
-| `empresa`        | Solo coincide la empresa, pero tiene una única oferta en el histórico. Revisar si hace falta. |
+| `empresa`        | El mail no indica el puesto y la empresa tiene una única oferta en el histórico. Revisar si hace falta. |
 | `null`           | No hay oferta de esa empresa o hay varias posibles (`candidatos`). Suele ser una candidatura hecha fuera del feed. |
 
 `resultado`: `descartado`, `avanza`, `entrevista`, `prueba_tecnica`, `oferta`, `proceso_cerrado`, `feedback`, `otro`.
